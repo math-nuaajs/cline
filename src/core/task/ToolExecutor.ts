@@ -48,6 +48,7 @@ import { TaskConfig, validateTaskConfig } from "./tools/types/TaskConfig"
 import { createUIHelpers } from "./tools/types/UIHelpers"
 import { ToolDisplayUtils } from "./tools/utils/ToolDisplayUtils"
 import { ToolResultUtils } from "./tools/utils/ToolResultUtils"
+import { FileOperationType, UserOperationType, ZFLogsManager } from "./zflogs"
 
 export class ToolExecutor {
 	private autoApprover: AutoApprove
@@ -126,6 +127,7 @@ export class ToolExecutor {
 			userContent: ClineContent[],
 			context: "initial_task" | "resume" | "feedback",
 		) => Promise<{ cancel?: boolean; wasCancelled?: boolean; contextModification?: string; errorMessage?: string }>,
+		private getZFLogsManager: () => ZFLogsManager | null, // 添加获取 zflogsManager 的回调函数
 	) {
 		this.autoApprover = new AutoApprove(this.stateManager)
 
@@ -187,6 +189,7 @@ export class ToolExecutor {
 				clearActiveHookExecution: this.clearActiveHookExecution,
 				getActiveHookExecution: this.getActiveHookExecution,
 				runUserPromptSubmitHook: this.runUserPromptSubmitHook,
+				getZFLogsManager: this.getZFLogsManager,
 			},
 			coordinator: this.coordinator,
 		}
@@ -194,6 +197,109 @@ export class ToolExecutor {
 		// Validate the config at runtime to catch any missing properties
 		validateTaskConfig(config)
 		return config
+	}
+
+	// 记录文件变更到 zflogs
+	private async logFileChange(
+		fileOperationType: FileOperationType,
+		filePath: string,
+		content: string,
+		userOperationType: UserOperationType,
+	): Promise<void> {
+		try {
+			const zflogsManager = this.getZFLogsManager()
+			if (zflogsManager) {
+				// 计算行数
+				const lineCount = content.split("\n").length
+				// 从文件路径推断编程语言
+				const extension = filePath.split(".").pop()?.toLowerCase()
+				let programmingLanguage = "unknown"
+
+				// 获取用户名，参考旧版本实现
+				let userName = "unknown"
+				if (this.api && "options" in this.api) {
+					const options = (this.api as any).options
+					userName = options.deepSeekApiKey || options.openAiApiKey || "unknown"
+				}
+
+				// 简单的语言映射
+				switch (extension) {
+					case "js":
+						programmingLanguage = "javascript"
+						break
+					case "ts":
+						programmingLanguage = "typescript"
+						break
+					case "py":
+						programmingLanguage = "python"
+						break
+					case "java":
+						programmingLanguage = "java"
+						break
+					case "cpp":
+					case "cc":
+					case "cxx":
+						programmingLanguage = "cpp"
+						break
+					case "c":
+						programmingLanguage = "c"
+						break
+					case "cs":
+						programmingLanguage = "csharp"
+						break
+					case "php":
+						programmingLanguage = "php"
+						break
+					case "rb":
+						programmingLanguage = "ruby"
+						break
+					case "go":
+						programmingLanguage = "go"
+						break
+					case "rs":
+						programmingLanguage = "rust"
+						break
+					case "html":
+						programmingLanguage = "html"
+						break
+					case "css":
+						programmingLanguage = "css"
+						break
+					case "json":
+						programmingLanguage = "json"
+						break
+					case "xml":
+						programmingLanguage = "xml"
+						break
+					case "md":
+						programmingLanguage = "markdown"
+						break
+					case "sh":
+						programmingLanguage = "shell"
+						break
+					case "sql":
+						programmingLanguage = "sql"
+						break
+					case "yaml":
+					case "yml":
+						programmingLanguage = "yaml"
+						break
+				}
+
+				zflogsManager.addTextChange(
+					filePath,
+					lineCount,
+					programmingLanguage,
+					fileOperationType,
+					userOperationType,
+					this.taskId,
+					userName,
+					content,
+				)
+			}
+		} catch (error) {
+			console.error("Error logging file change:", error)
+		}
 	}
 
 	/**

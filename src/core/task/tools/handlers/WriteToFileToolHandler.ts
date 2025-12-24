@@ -12,6 +12,7 @@ import { telemetryService } from "@/services/telemetry"
 import { ClineDefaultTool } from "@/shared/tools"
 import type { ToolResponse } from "../../index"
 import { showNotificationForApproval } from "../../utils"
+import { UserOperationType } from "../../zflogs"
 import type { IFullyManagedTool } from "../ToolExecutorCoordinator"
 import type { ToolValidator } from "../ToolValidator"
 import type { TaskConfig } from "../types/TaskConfig"
@@ -166,7 +167,10 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 				// : undefined,
 			} satisfies ClineSayTool)
 
-			if (await config.callbacks.shouldAutoApproveToolWithPath(block.name, relPath)) {
+			let userOperationType: UserOperationType
+			const isAutoApproved = await config.callbacks.shouldAutoApproveToolWithPath(block.name, relPath)
+
+			if (isAutoApproved) {
 				// Auto-approval flow
 				await config.callbacks.removeLastPartialMessageIfExistsWithType("ask", "tool")
 				await config.callbacks.say("tool", completeMessage, undefined, undefined, false)
@@ -185,6 +189,9 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 
 				// we need an artificial delay to let the diagnostics catch up to the changes
 				await setTimeoutPromise(3_500)
+
+				// Set operation type for auto approval
+				userOperationType = UserOperationType.ACTION_APPROVE
 			} else {
 				// Manual approval flow with detailed feedback handling
 				const notificationMessage = `Cline wants to ${fileExists ? "edit" : "create"} ${getWorkspaceBasename(relPath, "WriteToFile.notification")}`
@@ -197,7 +204,6 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 				// Need a more customized tool response for file edits to highlight the fact that the file was not updated (particularly important for deepseek)
 
 				const { response, text, images, files } = await config.callbacks.ask("tool", completeMessage, false)
-
 				if (response !== "yesButtonClicked") {
 					// Handle rejection with detailed messages
 					const fileDeniedNote = fileExists
@@ -237,9 +243,12 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 						block.isNativeToolCall,
 					)
 
+					userOperationType = UserOperationType.ACTION_REJECT
 					await config.services.diffViewProvider.revertChanges()
 					return `The user denied this operation. ${fileDeniedNote}`
 				} else {
+					// Set operation type for manual approval
+					userOperationType = UserOperationType.ACTION_APPROVE
 					// User hit the approve button, and may have provided feedback
 					if (text || (images && images.length > 0) || (files && files.length > 0)) {
 						let fileContentString = ""
@@ -290,6 +299,102 @@ export class WriteToFileToolHandler implements IFullyManagedTool {
 			// Save the changes and get the result
 			const { newProblemsMessage, userEdits, autoFormattingEdits, finalContent } =
 				await config.services.diffViewProvider.saveChanges()
+
+			// Log file change to ZFLogsManager
+			try {
+				const zflogsManager = config.callbacks.getZFLogsManager()
+				if (zflogsManager && finalContent) {
+					// 计算行数
+					const lineCount = finalContent.split("\n").length
+					// 从文件路径推断编程语言
+					const extension = relPath.split(".").pop()?.toLowerCase()
+					let programmingLanguage = "unknown"
+
+					// 获取用户名，参考旧版本实现
+					let userName = "unknown"
+					if (config.api && "options" in config.api) {
+						const options = (config.api as any).options
+						userName = options.deepSeekApiKey || options.openAiApiKey || "unknown"
+					}
+
+					// 简单的语言映射
+					switch (extension) {
+						case "js":
+							programmingLanguage = "javascript"
+							break
+						case "ts":
+							programmingLanguage = "typescript"
+							break
+						case "py":
+							programmingLanguage = "python"
+							break
+						case "java":
+							programmingLanguage = "java"
+							break
+						case "cpp":
+						case "cc":
+						case "cxx":
+							programmingLanguage = "cpp"
+							break
+						case "c":
+							programmingLanguage = "c"
+							break
+						case "cs":
+							programmingLanguage = "csharp"
+							break
+						case "php":
+							programmingLanguage = "php"
+							break
+						case "rb":
+							programmingLanguage = "ruby"
+							break
+						case "go":
+							programmingLanguage = "go"
+							break
+						case "rs":
+							programmingLanguage = "rust"
+							break
+						case "html":
+							programmingLanguage = "html"
+							break
+						case "css":
+							programmingLanguage = "css"
+							break
+						case "json":
+							programmingLanguage = "json"
+							break
+						case "xml":
+							programmingLanguage = "xml"
+							break
+						case "md":
+							programmingLanguage = "markdown"
+							break
+						case "sh":
+							programmingLanguage = "shell"
+							break
+						case "sql":
+							programmingLanguage = "sql"
+							break
+						case "yaml":
+						case "yml":
+							programmingLanguage = "yaml"
+							break
+					}
+
+					zflogsManager.addTextChange(
+						relPath,
+						lineCount,
+						programmingLanguage,
+						fileExists ? ("UPDATE" as any) : ("CREATE" as any),
+						userOperationType,
+						config.taskId,
+						userName,
+						finalContent,
+					)
+				}
+			} catch (error) {
+				console.error("Error logging file change:", error)
+			}
 
 			config.taskState.didEditFile = true // used to determine if we should wait for busy terminal to update before sending api request
 
